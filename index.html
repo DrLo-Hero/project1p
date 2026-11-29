@@ -1270,6 +1270,7 @@ button.hb-stat{cursor:pointer;transition:background .2s ease}
     <button data-act="tab:task"><span class="ic"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-check-square"/></svg></span><span class="lb">Tasks</span></button>
     <button data-act="tab:grow"><span class="ic"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-sprout"/></svg></span><span class="lb">Grow</span></button>
     <button data-act="tab:fin"><span class="ic"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-wallet"/></svg></span><span class="lb">Finance</span></button>
+    <button data-act="tab:journal"><span class="ic"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-pen"/></svg></span><span class="lb">Journal</span></button>
   </div></nav>
   <button id="fab" data-act="fab" aria-label="Add"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>
 </div>
@@ -1289,7 +1290,7 @@ button.hb-stat{cursor:pointer;transition:background .2s ease}
    One file, no framework, no dependencies. Rules live in rules.js so they can be
    tested in Node (see test.js). */
 
-const BUILD = '2026-11-19.4';
+const BUILD = '2026-11-29.1';
 
 // A thrown error used to mean a blank white screen and no way to report it.
 // Put the message on the glass instead.
@@ -1310,7 +1311,7 @@ const KEY = 'p1p.v1';
 // New top-level keys are free: DB is merged over BLANK on load, so a save written by
 // an older build picks them up empty rather than needing a migration.
 const BLANK = { habits: [], logs: {}, accounts: [], txns: [], budgets: {}, tasks: [],
-                goals: [], cards: [], sessions: [], reviews: {}, inbox: [], plans: {}, apps: [], memory: [], trades: [], queue: [], routine: [],
+                goals: [], cards: [], sessions: [], reviews: {}, inbox: [], plans: {}, apps: [], memory: [], trades: [], queue: [], routine: [], journal: {},
                 gsync: { map: {}, seen: [], lastSync: null, mailAt: null, pushOK: false, err: null },
                 prefs: { onboarded: false, cur: 'USD', dayFirst: false, lockId: null,
                          lastReview: null, birthday: null } };
@@ -1531,10 +1532,10 @@ const S = { tab: 'dash', slide: 0, homeAnchor: null, homeCal: 'week', finMonth: 
             reviewView: 'week', taskView: 'tasks', appFilter: 'active' };
 
 const TITLES = { dash: 'Today', habits: 'Habits', fin: 'Finance',
-                 task: 'Tasks', grow: 'Grow' };
+                 task: 'Tasks', grow: 'Grow', journal: 'Journal' };
 const SUBTITLES = { habits: 'Every habit, and every day you kept it',
   fin: 'Accounts, budgets, and where it went', task: 'What needs doing, and the applications in flight',
-  grow: 'Goals, learning, practice and review' };
+  grow: 'Goals, learning, practice and review', journal: 'What you kept each day, and what you made of it' };
 
 const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
@@ -1602,7 +1603,8 @@ function paint() {
     S.tab === 'dash' ? viewDash() :
     S.tab === 'habits' ? viewHabits() :
     S.tab === 'grow' ? viewGrow() :
-    S.tab === 'fin' ? viewFin() : viewTasks());
+    S.tab === 'fin' ? viewFin() :
+    S.tab === 'journal' ? viewJournal() : viewTasks());
   // The wrapper is a fresh element every paint, which is what re-triggers the
   // entry animation — a class on #main itself would only ever run once.
   const entering = S.anim; // a tab or range change, not a check-in
@@ -2339,7 +2341,7 @@ function dashParts() {
 // section keeps its own scene so it has an identity; the cards below stay plain paper,
 // because a photograph behind a list or a form only makes it harder to read.
 const SECTION_SCENE = { today: 'yosemite', program: 'dolomites', progress: 'paine',
-  habits: 'kirkjufell', task: 'monumentvalley', grow: 'matterhorn', fin: 'grandcanyon' };
+  habits: 'kirkjufell', task: 'monumentvalley', grow: 'matterhorn', fin: 'grandcanyon', journal: 'reine' };
 const sceneOf = key => SCENES.find(s => s.f === SECTION_SCENE[key]) || SCENES[0];
 function heroBand(title, sub, key, stats) {
   const s = sceneOf(key);
@@ -2379,6 +2381,10 @@ function sectionStats(tab) {
     return [[String(gs.length), gs.length === 1 ? 'goal' : 'goals'],
             [gs.length ? Math.round((gs.reduce((s, g) => s + goalPct(g), 0) / gs.length) * 100) + '%' : '—', 'average progress'],
             [String(dueNow().length), 'cards due', 'growto:learn']];
+  }
+  if (tab === 'journal') {
+    const n = Object.keys(DB.journal).length, st = journalStreak();
+    return [[String(n), n === 1 ? 'entry' : 'entries'], [String(st), st === 1 ? 'day, writing streak' : 'days, writing streak']];
   }
   return [];
 }
@@ -3056,7 +3062,7 @@ async function gRemoveAll() {
 // Firebase Auth and Realtime Database over plain REST, no SDK. These two values come from the
 // Firebase console (goals/PLAN.md → Accounts). They aren't secrets: the database rules let each
 // account read and write only its own copy. Empty means accounts aren't set up yet.
-const ACCOUNT = { apiKey: '', db: '' };
+const ACCOUNT = { apiKey: 'AIzaSyC_biUKmfGIil1ZfVwZZqHaVlCMPNim0e4', db: 'https://project-1p-2dc1d-default-rtdb.firebaseio.com' };
 const AKEY = 'p1p.account';
 const acct = () => { try { return JSON.parse(localStorage.getItem(AKEY) || 'null'); } catch (e) { return null; } };
 const AUTH_ERR = { EMAIL_EXISTS: 'That email already has an account: log in instead.', EMAIL_NOT_FOUND: 'No account with that email.',
@@ -5001,6 +5007,41 @@ function completeTask(id) {
   save(); render();
 }
 
+// ---------- journal: each day's habits and tasks, and a note on it ----------
+const jText = day => (DB.journal[day] || {}).text || '';
+/** Days in a row with an entry, ending today (or yesterday, if today isn't written yet). */
+function journalStreak() {
+  let d = today(), n = 0;
+  if (!jText(d).trim()) d = R.addDays(d, -1);
+  while (jText(d).trim()) { n++; d = R.addDays(d, -1); }
+  return n;
+}
+function viewJournal() {
+  const t = today(), d = S.jDay || t;
+  const label = R.fromYMD(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const hs = scheduledOn(d), kept = hs.filter(h => habitDone(h, d)).length;
+  const ts = DB.tasks.filter(x => x.due === d || x.completedAt === d), tDone = ts.filter(x => x.done).length;
+  const past = Object.keys(DB.journal).filter(k => k !== d && jText(k).trim()).sort().reverse().slice(0, 30);
+  return `<div class="seg"><button data-act="jday:-1" aria-label="Previous day">‹</button>
+    <button data-act="jday:0" aria-pressed="${d === t}">${d === t ? 'Today' : esc(fmtDue(d))}</button>
+    <button data-act="jday:1" aria-label="Next day"${d >= t ? ' disabled' : ''}>›</button></div>
+  <div class="card"><h2>${ic('pen')} ${esc(label)}</h2>
+    <p class="sub" style="margin-bottom:10px">${kept}/${hs.length} habits kept · ${tDone}/${ts.length} tasks done</p>
+    <textarea id="jText" data-day="${d}" rows="8" autocapitalize="sentences"
+      placeholder="What happened? What went well, what didn't, and what's next.">${esc(jText(d))}</textarea></div>
+  <div class="card"><h2>${ic('grid')} Habits</h2>${hs.length ? `<ul class="list">${hs.map(h => `<li>
+    <button class="tick" data-act="hquick:${h.id}|${d}">${tickMark(habitDone(h, d))}</button>
+    <div style="flex:1" data-act="hopenday:${h.id}|${d}"><div>${esc(h.name)}</div></div></li>`).join('')}</ul>`
+    : '<p class="hint">No habits scheduled this day.</p>'}</div>
+  <div class="card"><h2>${ic('check-square')} Tasks</h2>${ts.length ? `<ul class="list">${ts.map(x => `<li>
+    <button class="tick" data-act="taskdone:${x.id}">${tickMark(x.done)}</button>
+    <div style="flex:1" data-act="tbrief:${x.id}"><div class="${x.done ? 'strike' : ''}">${esc(x.title)}</div></div></li>`).join('')}</ul>`
+    : '<p class="hint">No tasks due or finished this day.</p>'}</div>
+  ${past.length ? `<div class="card"><h2>${ic('book')} Earlier entries</h2><ul class="list">${past.map(k => `<li>
+    <div style="flex:1" data-act="jgo:${k}"><div>${esc(R.fromYMD(k).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</div>
+    <div class="meta"><span>${esc(jText(k).slice(0, 90))}</span></div></div></li>`).join('')}</ul></div>` : ''}`;
+}
+
 // ---------- applications: jobs and degree programs ----------
 const APP_KINDS = { job: 'Job', school: 'Program' };
 const APP_DOCS = {
@@ -5397,6 +5438,7 @@ function restore(data) {
   Object.keys(data.budgets || {}).forEach(c => { if (!(c in DB.budgets)) { DB.budgets[c] = data.budgets[c]; n++; } });
   Object.keys(data.reviews || {}).forEach(k => { if (!(k in DB.reviews)) { DB.reviews[k] = data.reviews[k]; n++; } });
   Object.keys(data.plans || {}).forEach(k => { if (!(k in DB.plans)) { DB.plans[k] = data.plans[k]; n++; } });
+  Object.keys(data.journal || {}).forEach(k => { if (!(k in DB.journal)) { DB.journal[k] = data.journal[k]; n++; } });
   save();
   return n;
 }
@@ -6159,6 +6201,15 @@ async function planAct(arg, el) {
   }
 }
 
+// The journal saves as you type: no button, nothing to lose. No render, so the caret stays put.
+document.addEventListener('input', ev => {
+  const el = ev.target;
+  if (!el || el.id !== 'jText') return;
+  if (el.value.trim()) DB.journal[el.dataset.day] = { text: el.value, at: Date.now() };
+  else delete DB.journal[el.dataset.day];
+  save();
+});
+
 // ---------- actions ----------
 document.addEventListener('click', async ev => {
   const el = ev.target.closest('[data-act]');
@@ -6433,10 +6484,10 @@ document.addEventListener('click', async ev => {
       break;
     }
 
-    case 'hquick': {
-      const h = habitById(arg);
+    case 'hquick': { // hquick:id, or hquick:id|day from the journal
+      const [hid, hd] = arg.split('|'), h = habitById(hid);
       if (!h) break;
-      const d = today(), g = R.goalOf(h);
+      const d = hd || today(), g = R.goalOf(h);
       const was = habitDone(h, d);
       if (h.kind === 'checkbox') setLog(h.id, d, { v: logValue(h.id, d) >= g ? 0 : g });
       else if (h.kind === 'counter') setLog(h.id, d, { v: logValue(h.id, d) + 1 });
@@ -6517,6 +6568,8 @@ document.addEventListener('click', async ev => {
       DB.txns = DB.txns.filter(t => t.id !== arg);
       save(); closeSheet(); render(); break;
 
+    case 'jday': S.jDay = Number(arg) ? R.addDays(S.jDay || today(), Number(arg)) : today(); if (S.jDay > today()) S.jDay = today(); render(); break;
+    case 'jgo': S.jDay = arg; S.keepScroll = 0; render(); break;
     case 'taskdone': completeTask(arg); if (S2 && S2.redraw) S2.redraw(); break;
     case 'taskedit': taskSheet(arg); break;
     case 'tbrief': taskBrief(arg); break;
